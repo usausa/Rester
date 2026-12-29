@@ -29,7 +29,7 @@ public static partial class HttpClientExtensions
             ProcessHeaders(request, headers);
 
             response = await client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, cancel).ConfigureAwait(false);
-            return new RestResponse<object>(response.IsSuccessStatusCode ? RestResult.Success : RestResult.HttpError, response.StatusCode, response.Headers, null, default);
+            return new RestResponse<object>(response.IsSuccessStatusCode ? RestResult.Success : RestResult.HttpError, response.StatusCode, response.Headers, GetContentHeaders(response), null, default);
         }
         catch (Exception ex)
         {
@@ -60,23 +60,29 @@ public static partial class HttpClientExtensions
 
             ProcessHeaders(request, headers);
 
+            var started = Environment.TickCount64;
             response = await client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, cancel).ConfigureAwait(false);
 
             if (!response.IsSuccessStatusCode)
             {
-                return new RestResponse<T>(RestResult.HttpError, response.StatusCode, response.Headers, null, default);
+                return new RestResponse<T>(RestResult.HttpError, response.StatusCode, response.Headers, GetContentHeaders(response), null, default);
             }
 
-            var isJson = (response.Content.Headers.ContentType?.MediaType is not null) &&
-                         response.Content.Headers.ContentType.MediaType.Contains("json", StringComparison.OrdinalIgnoreCase);
+            var hasContent = HasContent(response);
+            using var timeout = hasContent ? CreateBodyTimeout(client, started, cancel) : null;
+            var token = timeout?.Token ?? cancel;
             try
             {
-                var obj = isJson ? await config.Serializer.DeserializeAsync<T>(await response.Content.ReadAsStreamAsync(cancel).ConfigureAwait(false), cancel).ConfigureAwait(false) : default;
-                return new RestResponse<T>(RestResult.Success, response.StatusCode, response.Headers, null, obj);
+                var obj = hasContent ? await config.Serializer.DeserializeAsync<T>(await response.Content.ReadAsStreamAsync(token).ConfigureAwait(false), token).ConfigureAwait(false) : default;
+                return new RestResponse<T>(RestResult.Success, response.StatusCode, response.Headers, GetContentHeaders(response), null, obj);
+            }
+            catch (Exception ex) when ((timeout is not null) && timeout.Token.IsCancellationRequested && !cancel.IsCancellationRequested)
+            {
+                return MakeBodyTimeoutResponse<T>(client, ex, response);
             }
             catch (Exception ex) when ((ex is not OperationCanceledException) && !cancel.IsCancellationRequested)
             {
-                return new RestResponse<T>(RestResult.SerializeError, response.StatusCode, response.Headers, ex, default);
+                return new RestResponse<T>(IsReceiveError(ex) ? RestResult.RequestError : RestResult.SerializeError, response.StatusCode, response.Headers, GetContentHeaders(response), ex, default);
             }
         }
         catch (Exception ex)
@@ -107,23 +113,29 @@ public static partial class HttpClientExtensions
 
             ProcessHeaders(request, headers);
 
+            var started = Environment.TickCount64;
             response = await client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, cancel).ConfigureAwait(false);
 
             if (!response.IsSuccessStatusCode)
             {
-                return new RestResponse<T>(RestResult.HttpError, response.StatusCode, response.Headers, null, default);
+                return new RestResponse<T>(RestResult.HttpError, response.StatusCode, response.Headers, GetContentHeaders(response), null, default);
             }
 
-            var isJson = (response.Content.Headers.ContentType?.MediaType is not null) &&
-                         response.Content.Headers.ContentType.MediaType.Contains("json", StringComparison.OrdinalIgnoreCase);
+            var hasContent = HasContent(response);
+            using var timeout = hasContent ? CreateBodyTimeout(client, started, cancel) : null;
+            var token = timeout?.Token ?? cancel;
             try
             {
-                var obj = isJson ? await config.Serializer.DeserializeAsync(await response.Content.ReadAsStreamAsync(cancel).ConfigureAwait(false), typeInfo, cancel).ConfigureAwait(false) : default;
-                return new RestResponse<T>(RestResult.Success, response.StatusCode, response.Headers, null, obj);
+                var obj = hasContent ? await config.Serializer.DeserializeAsync(await response.Content.ReadAsStreamAsync(token).ConfigureAwait(false), typeInfo, token).ConfigureAwait(false) : default;
+                return new RestResponse<T>(RestResult.Success, response.StatusCode, response.Headers, GetContentHeaders(response), null, obj);
+            }
+            catch (Exception ex) when ((timeout is not null) && timeout.Token.IsCancellationRequested && !cancel.IsCancellationRequested)
+            {
+                return MakeBodyTimeoutResponse<T>(client, ex, response);
             }
             catch (Exception ex) when ((ex is not OperationCanceledException) && !cancel.IsCancellationRequested)
             {
-                return new RestResponse<T>(RestResult.SerializeError, response.StatusCode, response.Headers, ex, default);
+                return new RestResponse<T>(IsReceiveError(ex) ? RestResult.RequestError : RestResult.SerializeError, response.StatusCode, response.Headers, GetContentHeaders(response), ex, default);
             }
         }
         catch (Exception ex)
@@ -182,7 +194,7 @@ public static partial class HttpClientExtensions
                         throw;
                     }
 
-                    return new RestResponse<object>(RestResult.SerializeError, 0, null, ex, default);
+                    return new RestResponse<object>(RestResult.SerializeError, 0, null, null, ex, default);
                 }
 
                 stream.Seek(0, SeekOrigin.Begin);
@@ -201,13 +213,13 @@ public static partial class HttpClientExtensions
             ProcessHeaders(request, headers);
 
             response = await client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, cancel).ConfigureAwait(false);
-            return new RestResponse<object>(response.IsSuccessStatusCode ? RestResult.Success : RestResult.HttpError, response.StatusCode, response.Headers, null, default);
+            return new RestResponse<object>(response.IsSuccessStatusCode ? RestResult.Success : RestResult.HttpError, response.StatusCode, response.Headers, GetContentHeaders(response), null, default);
         }
         catch (Exception ex)
         {
             if ((serializeContent?.SerializeError is { } serializeError) && (ex is not OperationCanceledException) && !cancel.IsCancellationRequested)
             {
-                return new RestResponse<object>(RestResult.SerializeError, 0, null, serializeError, default);
+                return new RestResponse<object>(RestResult.SerializeError, 0, null, null, serializeError, default);
             }
 
             return MakeErrorResponse<object>(ex, response, cancel);
@@ -260,7 +272,7 @@ public static partial class HttpClientExtensions
                         throw;
                     }
 
-                    return new RestResponse<T>(RestResult.SerializeError, 0, null, ex, default);
+                    return new RestResponse<T>(RestResult.SerializeError, 0, null, null, ex, default);
                 }
 
                 stream.Seek(0, SeekOrigin.Begin);
@@ -278,30 +290,36 @@ public static partial class HttpClientExtensions
 
             ProcessHeaders(request, headers);
 
+            var started = Environment.TickCount64;
             response = await client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, cancel).ConfigureAwait(false);
 
             if (!response.IsSuccessStatusCode)
             {
-                return new RestResponse<T>(RestResult.HttpError, response.StatusCode, response.Headers, null, default);
+                return new RestResponse<T>(RestResult.HttpError, response.StatusCode, response.Headers, GetContentHeaders(response), null, default);
             }
 
-            var isJson = (response.Content.Headers.ContentType?.MediaType is not null) &&
-                         response.Content.Headers.ContentType.MediaType.Contains("json", StringComparison.OrdinalIgnoreCase);
+            var hasContent = HasContent(response);
+            using var timeout = hasContent ? CreateBodyTimeout(client, started, cancel) : null;
+            var token = timeout?.Token ?? cancel;
             try
             {
-                var obj = isJson ? await config.Serializer.DeserializeAsync<T>(await response.Content.ReadAsStreamAsync(cancel).ConfigureAwait(false), cancel).ConfigureAwait(false) : default;
-                return new RestResponse<T>(RestResult.Success, response.StatusCode, response.Headers, null, obj);
+                var obj = hasContent ? await config.Serializer.DeserializeAsync<T>(await response.Content.ReadAsStreamAsync(token).ConfigureAwait(false), token).ConfigureAwait(false) : default;
+                return new RestResponse<T>(RestResult.Success, response.StatusCode, response.Headers, GetContentHeaders(response), null, obj);
+            }
+            catch (Exception ex) when ((timeout is not null) && timeout.Token.IsCancellationRequested && !cancel.IsCancellationRequested)
+            {
+                return MakeBodyTimeoutResponse<T>(client, ex, response);
             }
             catch (Exception ex) when ((ex is not OperationCanceledException) && !cancel.IsCancellationRequested)
             {
-                return new RestResponse<T>(RestResult.SerializeError, response.StatusCode, response.Headers, ex, default);
+                return new RestResponse<T>(IsReceiveError(ex) ? RestResult.RequestError : RestResult.SerializeError, response.StatusCode, response.Headers, GetContentHeaders(response), ex, default);
             }
         }
         catch (Exception ex)
         {
             if ((serializeContent?.SerializeError is { } serializeError) && (ex is not OperationCanceledException) && !cancel.IsCancellationRequested)
             {
-                return new RestResponse<T>(RestResult.SerializeError, 0, null, serializeError, default);
+                return new RestResponse<T>(RestResult.SerializeError, 0, null, null, serializeError, default);
             }
 
             return MakeErrorResponse<T>(ex, response, cancel);
@@ -353,7 +371,7 @@ public static partial class HttpClientExtensions
                         throw;
                     }
 
-                    return new RestResponse<object>(RestResult.SerializeError, 0, null, ex, default);
+                    return new RestResponse<object>(RestResult.SerializeError, 0, null, null, ex, default);
                 }
 
                 stream.Seek(0, SeekOrigin.Begin);
@@ -372,13 +390,13 @@ public static partial class HttpClientExtensions
             ProcessHeaders(request, headers);
 
             response = await client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, cancel).ConfigureAwait(false);
-            return new RestResponse<object>(response.IsSuccessStatusCode ? RestResult.Success : RestResult.HttpError, response.StatusCode, response.Headers, null, default);
+            return new RestResponse<object>(response.IsSuccessStatusCode ? RestResult.Success : RestResult.HttpError, response.StatusCode, response.Headers, GetContentHeaders(response), null, default);
         }
         catch (Exception ex)
         {
             if ((serializeContent?.SerializeError is { } serializeError) && (ex is not OperationCanceledException) && !cancel.IsCancellationRequested)
             {
-                return new RestResponse<object>(RestResult.SerializeError, 0, null, serializeError, default);
+                return new RestResponse<object>(RestResult.SerializeError, 0, null, null, serializeError, default);
             }
 
             return MakeErrorResponse<object>(ex, response, cancel);
@@ -431,7 +449,7 @@ public static partial class HttpClientExtensions
                         throw;
                     }
 
-                    return new RestResponse<TResponse>(RestResult.SerializeError, 0, null, ex, default);
+                    return new RestResponse<TResponse>(RestResult.SerializeError, 0, null, null, ex, default);
                 }
 
                 stream.Seek(0, SeekOrigin.Begin);
@@ -449,30 +467,36 @@ public static partial class HttpClientExtensions
 
             ProcessHeaders(request, headers);
 
+            var started = Environment.TickCount64;
             response = await client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, cancel).ConfigureAwait(false);
 
             if (!response.IsSuccessStatusCode)
             {
-                return new RestResponse<TResponse>(RestResult.HttpError, response.StatusCode, response.Headers, null, default);
+                return new RestResponse<TResponse>(RestResult.HttpError, response.StatusCode, response.Headers, GetContentHeaders(response), null, default);
             }
 
-            var isJson = (response.Content.Headers.ContentType?.MediaType is not null) &&
-                         response.Content.Headers.ContentType.MediaType.Contains("json", StringComparison.OrdinalIgnoreCase);
+            var hasContent = HasContent(response);
+            using var timeout = hasContent ? CreateBodyTimeout(client, started, cancel) : null;
+            var token = timeout?.Token ?? cancel;
             try
             {
-                var obj = isJson ? await config.Serializer.DeserializeAsync(await response.Content.ReadAsStreamAsync(cancel).ConfigureAwait(false), responseTypeInfo, cancel).ConfigureAwait(false) : default;
-                return new RestResponse<TResponse>(RestResult.Success, response.StatusCode, response.Headers, null, obj);
+                var obj = hasContent ? await config.Serializer.DeserializeAsync(await response.Content.ReadAsStreamAsync(token).ConfigureAwait(false), responseTypeInfo, token).ConfigureAwait(false) : default;
+                return new RestResponse<TResponse>(RestResult.Success, response.StatusCode, response.Headers, GetContentHeaders(response), null, obj);
+            }
+            catch (Exception ex) when ((timeout is not null) && timeout.Token.IsCancellationRequested && !cancel.IsCancellationRequested)
+            {
+                return MakeBodyTimeoutResponse<TResponse>(client, ex, response);
             }
             catch (Exception ex) when ((ex is not OperationCanceledException) && !cancel.IsCancellationRequested)
             {
-                return new RestResponse<TResponse>(RestResult.SerializeError, response.StatusCode, response.Headers, ex, default);
+                return new RestResponse<TResponse>(IsReceiveError(ex) ? RestResult.RequestError : RestResult.SerializeError, response.StatusCode, response.Headers, GetContentHeaders(response), ex, default);
             }
         }
         catch (Exception ex)
         {
             if ((serializeContent?.SerializeError is { } serializeError) && (ex is not OperationCanceledException) && !cancel.IsCancellationRequested)
             {
-                return new RestResponse<TResponse>(RestResult.SerializeError, 0, null, serializeError, default);
+                return new RestResponse<TResponse>(RestResult.SerializeError, 0, null, null, serializeError, default);
             }
 
             return MakeErrorResponse<TResponse>(ex, response, cancel);

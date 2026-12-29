@@ -31,11 +31,18 @@ public static partial class HttpClientExtensions
         Action<long, long>? progress = null,
         CancellationToken cancel = default)
     {
-        var fi = new FileInfo(filename);
+        try
+        {
+            var fi = new FileInfo(filename);
 #pragma warning disable CA2007
-        await using var stream = fi.OpenRead();
+            await using var stream = fi.OpenRead();
 #pragma warning restore CA2007
-        return await client.UploadAsync(config, path, stream, headers, contentType, compress, progress, cancel).ConfigureAwait(false);
+            return await client.UploadAsync(config, path, stream, headers, contentType, compress, progress, cancel).ConfigureAwait(false);
+        }
+        catch (Exception ex) when (IsFileError(ex))
+        {
+            return new RestResponse<object>(RestResult.Unknown, 0, null, null, ex, default);
+        }
     }
 
     public static ValueTask<IRestResponse> UploadAsync(
@@ -68,21 +75,21 @@ public static partial class HttpClientExtensions
         {
             using var request = new HttpRequestMessage(HttpMethod.Post, path);
 
-            var progressProxy = progress is not null ? MakeProgress(stream, progress) : default;
+            var uploadProgress = (progress is not null) && stream.CanSeek ? new UploadProgress(progress, 0, stream.Length - stream.Position) : null;
 
-            var content = new UploadStreamContent(stream, config.TransferBufferSize, compress, progressProxy, cancel);
+            var content = new UploadStreamContent(stream, config.TransferBufferSize, compress, uploadProgress, cancel);
             content.Headers.ContentType = new MediaTypeHeaderValue(contentType ?? config.DefaultUploadContentType);
             request.Content = content;
 
             ProcessHeaders(request, headers);
 
-            response = await client.SendAsync(request, cancel).ConfigureAwait(false);
+            response = await client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, cancel).ConfigureAwait(false);
             if (!response.IsSuccessStatusCode)
             {
-                return new RestResponse<object>(RestResult.HttpError, response.StatusCode, response.Headers, null, default);
+                return new RestResponse<object>(RestResult.HttpError, response.StatusCode, response.Headers, GetContentHeaders(response), null, default);
             }
 
-            return new RestResponse<object>(RestResult.Success, response.StatusCode, response.Headers, null, default);
+            return new RestResponse<object>(RestResult.Success, response.StatusCode, response.Headers, GetContentHeaders(response), null, default);
         }
         catch (Exception ex)
         {
@@ -93,22 +100,5 @@ public static partial class HttpClientExtensions
             response?.Dispose();
         }
 #pragma warning restore CA1031
-    }
-
-    private static Action<long>? MakeProgress(Stream stream, Action<long, long> progress)
-    {
-        if (!stream.CanSeek)
-        {
-            return null;
-        }
-
-        var total = stream.Length;
-
-        var totalProcessed = 0L;
-        return processed =>
-        {
-            totalProcessed += processed;
-            progress(totalProcessed, total);
-        };
     }
 }
