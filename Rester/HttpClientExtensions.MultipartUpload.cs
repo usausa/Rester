@@ -111,9 +111,7 @@ public static partial class HttpClientExtensions
             {
                 foreach (var parameter in parameters)
                 {
-#pragma warning disable CA2000
-                    multipart.Add(new StringContent(ToText(parameter.Value)), parameter.Key);
-#pragma warning restore CA2000
+                    AddParameter(multipart, parameter.Key, parameter.Value);
                 }
             }
 
@@ -157,6 +155,27 @@ public static partial class HttpClientExtensions
             response?.Dispose();
         }
 #pragma warning restore CA1031
+    }
+
+    private static void AddParameter(MultipartFormDataContent multipart, string name, object value)
+    {
+#pragma warning disable CA2000
+        if ((value is byte[] bytes) && (value.GetType() == typeof(byte[])))
+        {
+            multipart.Add(new ByteArrayContent(bytes), name);
+        }
+        else if (ToSequence(value) is { } values)
+        {
+            foreach (var text in values)
+            {
+                multipart.Add(new StringContent(text), name);
+            }
+        }
+        else
+        {
+            multipart.Add(new StringContent(ToText(value)), name);
+        }
+#pragma warning restore CA2000
     }
 
     private static long? GetTotalLength(IEnumerable<MultipartUploadEntry> entries)

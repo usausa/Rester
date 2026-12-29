@@ -70,28 +70,33 @@ public static partial class HttpClientExtensions
 
         foreach (var header in headers)
         {
-            switch (header.Value)
+            if (header.Value is null)
             {
-                case null:
-                    throw new ArgumentException($"Header value is null. name=[{header.Key}]", nameof(headers));
-                case string text:
-                    AddHeader(request, header.Key, text);
-                    break;
-                case IEnumerable<string> ies:
-                    AddHeader(request, header.Key, ToValues(ies));
-                    break;
-                case IEnumerable ie:
-                    AddHeader(request, header.Key, ToValues(ie.Cast<object>().Select(ToText)));
-                    break;
-                default:
-                    AddHeader(request, header.Key, ToText(header.Value));
-                    break;
+                throw new ArgumentException($"Header value is null. name=[{header.Key}]", nameof(headers));
+            }
+
+            if (ToSequence(header.Value) is { } values)
+            {
+                AddHeader(request, header.Key, values);
+            }
+            else
+            {
+                AddHeader(request, header.Key, ToText(header.Value));
             }
         }
     }
 
+    private static List<string>? ToSequence(object value) => value switch
+    {
+        string => null,
+        IEnumerable<string?> ies => ToValues(ies),
+        IEnumerable ie => ToValues(ie.Cast<object?>().Select(static x => x is null ? null : ToText(x))),
+        _ => null
+    };
+
     private static string ToText(object value) => value switch
     {
+        string text => text,
         DateTime or DateTimeOffset or DateOnly or TimeOnly => ((IFormattable)value).ToString("o", CultureInfo.InvariantCulture),
         IFormattable formattable => formattable.ToString(null, CultureInfo.InvariantCulture),
         _ => value.ToString() ?? string.Empty
