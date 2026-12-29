@@ -43,9 +43,9 @@ public static partial class HttpClientExtensions
         string path,
         string name,
         string filename,
-        CompressOption compress = CompressOption.None,
         IDictionary<string, object>? parameters = null,
         IDictionary<string, object>? headers = null,
+        CompressOption compress = CompressOption.None,
         Action<long, long>? progress = null,
         CancellationToken cancel = default)
     {
@@ -64,11 +64,18 @@ public static partial class HttpClientExtensions
         Action<long, long>? progress = null,
         CancellationToken cancel = default)
     {
-        var fi = new FileInfo(filename);
+        try
+        {
+            var fi = new FileInfo(filename);
 #pragma warning disable CA2007
-        await using var stream = fi.OpenRead();
+            await using var stream = fi.OpenRead();
 #pragma warning restore CA2007
-        return await client.MultipartUploadAsync(config, path, [new MultipartUploadEntry(stream, name, fi.Name, compress)], parameters, headers, progress, cancel).ConfigureAwait(false);
+            return await client.MultipartUploadAsync(config, path, [new MultipartUploadEntry(stream, name, fi.Name, compress)], parameters, headers, progress, cancel).ConfigureAwait(false);
+        }
+        catch (Exception ex) when (IsFileError(ex))
+        {
+            return new RestResponse<object>(RestResult.Unknown, 0, null, null, ex, default);
+        }
     }
 
     public static ValueTask<IRestResponse> MultipartUploadAsync(
@@ -105,17 +112,25 @@ public static partial class HttpClientExtensions
                 foreach (var parameter in parameters)
                 {
 #pragma warning disable CA2000
-                    multipart.Add(new StringContent(parameter.Value.ToString() ?? string.Empty), parameter.Key);
+                    multipart.Add(new StringContent(ToText(parameter.Value)), parameter.Key);
 #pragma warning restore CA2000
                 }
             }
 
-            var progressProxy = progress is not null ? MakeProgress(entries, progress) : default;
+            var total = progress is not null ? GetTotalLength(entries) : null;
+            var offset = 0L;
 
             foreach (var upload in entries)
             {
+                UploadProgress? uploadProgress = null;
+                if ((progress is not null) && total.HasValue)
+                {
+                    uploadProgress = new UploadProgress(progress, offset, total.Value);
+                    offset += upload.Stream.Length - upload.Stream.Position;
+                }
+
 #pragma warning disable CA2000
-                var content = new UploadStreamContent(upload.Stream, config.TransferBufferSize, upload.Compress, progressProxy, cancel);
+                var content = new UploadStreamContent(upload.Stream, config.TransferBufferSize, upload.Compress, uploadProgress, cancel);
                 content.Headers.ContentType = new MediaTypeHeaderValue(upload.ContentType ?? config.DefaultUploadContentType);
                 multipart.Add(content, upload.Name, upload.FileName);
 #pragma warning restore CA2000
@@ -125,13 +140,13 @@ public static partial class HttpClientExtensions
 
             ProcessHeaders(request, headers);
 
-            response = await client.SendAsync(request, cancel).ConfigureAwait(false);
+            response = await client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, cancel).ConfigureAwait(false);
             if (!response.IsSuccessStatusCode)
             {
-                return new RestResponse<object>(RestResult.HttpError, response.StatusCode, response.Headers, null, default);
+                return new RestResponse<object>(RestResult.HttpError, response.StatusCode, response.Headers, GetContentHeaders(response), null, default);
             }
 
-            return new RestResponse<object>(RestResult.Success, response.StatusCode, response.Headers, null, default);
+            return new RestResponse<object>(RestResult.Success, response.StatusCode, response.Headers, GetContentHeaders(response), null, default);
         }
         catch (Exception ex)
         {
@@ -144,7 +159,7 @@ public static partial class HttpClientExtensions
 #pragma warning restore CA1031
     }
 
-    private static Action<long>? MakeProgress(IEnumerable<MultipartUploadEntry> entries, Action<long, long> progress)
+    private static long? GetTotalLength(IEnumerable<MultipartUploadEntry> entries)
     {
         var total = 0L;
         foreach (var upload in entries)
@@ -154,14 +169,9 @@ public static partial class HttpClientExtensions
                 return null;
             }
 
-            total += upload.Stream.Length;
+            total += upload.Stream.Length - upload.Stream.Position;
         }
 
-        var totalProcessed = 0L;
-        return processed =>
-        {
-            totalProcessed += processed;
-            progress(totalProcessed, total);
-        };
+        return total;
     }
 }

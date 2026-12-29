@@ -50,7 +50,7 @@ internal sealed class CompressedContent : HttpContent
 #pragma warning disable CA2007
         await using var compressedStream = compress == CompressOption.Gzip
             ? (Stream)new GZipStream(stream, CompressionMode.Compress, true)
-            : new DeflateStream(stream, CompressionMode.Compress, true);
+            : new ZLibStream(stream, CompressionMode.Compress, true);
 #pragma warning restore CA2007
         await content.CopyToAsync(compressedStream, context).ConfigureAwait(false);
     }
@@ -60,7 +60,7 @@ internal sealed class CompressedContent : HttpContent
 #pragma warning disable CA2007
         await using var compressedStream = compress == CompressOption.Gzip
             ? (Stream)new GZipStream(stream, CompressionMode.Compress, true)
-            : new DeflateStream(stream, CompressionMode.Compress, true);
+            : new ZLibStream(stream, CompressionMode.Compress, true);
 #pragma warning restore CA2007
         await content.CopyToAsync(compressedStream, context, cancellationToken).ConfigureAwait(false);
     }

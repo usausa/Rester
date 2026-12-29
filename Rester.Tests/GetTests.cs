@@ -94,7 +94,7 @@ public sealed class GetTests
     }
 
     [Fact]
-    public async Task GetTextSuccessContentIsDefault()
+    public async Task GetTextSerializeError()
     {
         // Arrange
         var client = fixture.CreateClient();
@@ -104,7 +104,7 @@ public sealed class GetTests
         var response = await client.GetAsync<SingleResponse>(config, "/text", cancel: TestContext.Current.CancellationToken).ConfigureAwait(true);
 
         // Assert
-        Assert.Equal(RestResult.Success, response.RestResult);
+        Assert.Equal(RestResult.SerializeError, response.RestResult);
         Assert.Null(response.Content);
     }
 

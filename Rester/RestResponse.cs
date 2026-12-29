@@ -11,6 +11,8 @@ public interface IRestResponse
 
     HttpResponseHeaders? Headers { get; }
 
+    HttpContentHeaders? ContentHeaders { get; }
+
     Exception? InnerException { get; }
 }
 
@@ -27,15 +29,18 @@ public sealed class RestResponse<T> : IRestResponse<T>
 
     public HttpResponseHeaders? Headers { get; }
 
+    public HttpContentHeaders? ContentHeaders { get; }
+
     public Exception? InnerException { get; }
 
     public T? Content { get; }
 
-    public RestResponse(RestResult restResult, HttpStatusCode statusCode, HttpResponseHeaders? headers, Exception? innerException, T? content)
+    public RestResponse(RestResult restResult, HttpStatusCode statusCode, HttpResponseHeaders? headers, HttpContentHeaders? contentHeaders, Exception? innerException, T? content)
     {
         RestResult = restResult;
         StatusCode = statusCode;
         Headers = headers;
+        ContentHeaders = contentHeaders;
         InnerException = innerException;
         Content = content;
     }

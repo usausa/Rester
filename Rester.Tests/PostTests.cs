@@ -1,5 +1,6 @@
 namespace Rester;
 
+using System.IO.Compression;
 using System.Text;
 using System.Text.Json.Serialization.Metadata;
 
@@ -81,15 +82,17 @@ public sealed class PostTests
         Assert.Equal(RestResult.Success, response.RestResult);
     }
 
-    [Fact]
-    public async Task PostGzipCompressSuccess()
+    [Theory]
+    [InlineData(CompressOption.Gzip)]
+    [InlineData(CompressOption.Deflate)]
+    public async Task PostCompressSuccess(CompressOption compress)
     {
         // Arrange
         var client = fixture.CreateClient();
         var config = MakeConfig();
 
         // Act
-        var response = await client.PostAsync(config, "/post", new PostRequest { Value = 200 }, compress: CompressOption.Gzip, cancel: TestContext.Current.CancellationToken).ConfigureAwait(true);
+        var response = await client.PostAsync(config, "/post", new PostRequest { Value = 200 }, compress: compress, cancel: TestContext.Current.CancellationToken).ConfigureAwait(true);
 
         // Assert
         Assert.Equal(RestResult.Success, response.RestResult);
@@ -183,7 +186,7 @@ public sealed class PostTests
         var client = fixture.CreateClient();
         var config = MakeConfig();
         config.PostContentStreaming = false;
-        config.Serializer = new ChunkedSerializer($"{{\"Value\":200,\"Padding\":\"{new string('x', 100000)}\"}}");
+        config.Serializer = new ChunkedSerializer($"{{\"value\":200,\"padding\":\"{new string('x', 100000)}\"}}");
 
         // Act
         var response = await client.PostAsync(config, "/post", new PostRequest { Value = 200 }, cancel: TestContext.Current.CancellationToken).ConfigureAwait(true);
@@ -302,6 +305,31 @@ public sealed class PostTests
 
         // Assert
         Assert.Equal(RestResult.Cancel, response.RestResult);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task PostGzipContentMatch(bool streaming)
+    {
+        // Arrange
+        using var handler = new CaptureHandler();
+        using var client = new HttpClient(handler, disposeHandler: false);
+        client.BaseAddress = new Uri("http://localhost/");
+        var config = MakeConfig();
+        config.PostContentStreaming = streaming;
+
+        // Act
+        var response = await client.PostAsync(config, "/post", new { Value = 200 }, compress: CompressOption.Gzip, cancel: TestContext.Current.CancellationToken).ConfigureAwait(true);
+
+        // Assert
+        Assert.Equal(RestResult.Success, response.RestResult);
+        Assert.Null(handler.Lengths[0]);
+#pragma warning disable CA2007
+        await using var body = new GZipStream(new MemoryStream(handler.Bodies[0]), CompressionMode.Decompress);
+#pragma warning restore CA2007
+        using var reader = new StreamReader(body);
+        Assert.Equal("{\"value\":200}", await reader.ReadToEndAsync(TestContext.Current.CancellationToken).ConfigureAwait(true));
     }
 
     [Fact]

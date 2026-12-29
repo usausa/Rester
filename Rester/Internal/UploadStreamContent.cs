@@ -7,22 +7,6 @@ using System.Net.Http;
 
 internal sealed class UploadStreamContent : HttpContent
 {
-    public static Func<Stream, Stream, Func<Stream, Stream, ValueTask>, ValueTask> Gzip => static async (source, destination, task) =>
-    {
-#pragma warning disable CA2007
-        await using var compressedStream = (Stream)new GZipStream(destination, CompressionMode.Compress, true);
-#pragma warning restore CA2007
-        await task(source, compressedStream).ConfigureAwait(false);
-    };
-
-    public static Func<Stream, Stream, Func<Stream, Stream, ValueTask>, ValueTask> Deflate => static async (source, destination, task) =>
-    {
-#pragma warning disable CA2007
-        await using var compressedStream = (Stream)new DeflateStream(destination, CompressionMode.Compress, true);
-#pragma warning restore CA2007
-        await task(source, compressedStream).ConfigureAwait(false);
-    };
-
     // The source stream is owned by the caller and must not be disposed by this content.
 #pragma warning disable CA2213
     private readonly Stream source;
@@ -32,17 +16,24 @@ internal sealed class UploadStreamContent : HttpContent
 
     private readonly CompressOption compress;
 
-    private readonly Action<long>? progress;
+    private readonly UploadProgress? progress;
+
+    private readonly long start;
 
     private readonly CancellationToken cancel;
 
-    public UploadStreamContent(Stream source, int bufferSize, CompressOption compress, Action<long>? progress, CancellationToken cancel)
+    public UploadStreamContent(Stream source, int bufferSize, CompressOption compress, UploadProgress? progress, CancellationToken cancel)
     {
         this.source = source;
         this.bufferSize = bufferSize;
         this.compress = compress;
         this.progress = progress;
         this.cancel = cancel;
+
+        if (source.CanSeek)
+        {
+            start = source.Position;
+        }
 
         if (compress != CompressOption.None)
         {
@@ -54,7 +45,7 @@ internal sealed class UploadStreamContent : HttpContent
     {
         if ((compress == CompressOption.None) && source.CanSeek)
         {
-            length = source.Length;
+            length = source.Length - start;
             return true;
         }
 
@@ -62,56 +53,50 @@ internal sealed class UploadStreamContent : HttpContent
         return false;
     }
 
-    protected override async Task SerializeToStreamAsync(Stream stream, TransportContext? context)
+    protected override Task SerializeToStreamAsync(Stream stream, TransportContext? context) =>
+        SerializeToStreamAsync(stream, context, cancel);
+
+    protected override async Task SerializeToStreamAsync(Stream stream, TransportContext? context, CancellationToken cancellationToken)
     {
-        var filter = ResolveFilter(compress);
-        if (progress is null)
+        var token = cancellationToken.CanBeCanceled ? cancellationToken : cancel;
+
+        if (source.CanSeek)
         {
-            if (filter is null)
-            {
-                await source.CopyToAsync(stream, bufferSize, cancel).ConfigureAwait(false);
-            }
-            else
-            {
-                await filter(source, stream, async (s, d) => await s.CopyToAsync(d, bufferSize, cancel).ConfigureAwait(false)).ConfigureAwait(false);
-            }
+            source.Position = start;
         }
-        else
+
+        if (compress == CompressOption.None)
         {
-            if (filter is null)
-            {
-                await CopyAsync(source, stream, bufferSize, progress, cancel).ConfigureAwait(false);
-            }
-            else
-            {
-                await filter(source, stream, (s, d) => CopyAsync(s, d, bufferSize, progress, cancel)).ConfigureAwait(false);
-            }
+            await CopyAsync(stream, token).ConfigureAwait(false);
+            return;
         }
+
+#pragma warning disable CA2007
+        await using var compressedStream = compress == CompressOption.Gzip
+            ? (Stream)new GZipStream(stream, CompressionMode.Compress, true)
+            : new ZLibStream(stream, CompressionMode.Compress, true);
+#pragma warning restore CA2007
+        await CopyAsync(compressedStream, token).ConfigureAwait(false);
     }
 
-    private static Func<Stream, Stream, Func<Stream, Stream, ValueTask>, ValueTask>? ResolveFilter(CompressOption compress)
-    {
-        return compress switch
-        {
-            CompressOption.Gzip => Gzip,
-            CompressOption.Deflate => Deflate,
-            _ => null
-        };
-    }
+    private Task CopyAsync(Stream destination, CancellationToken token) =>
+        progress is null ? source.CopyToAsync(destination, bufferSize, token) : CopyAsync(destination, progress, token);
 
-    private static async ValueTask CopyAsync(Stream source, Stream destination, int bufferSize, Action<long> progress, CancellationToken cancel)
+    private async Task CopyAsync(Stream destination, UploadProgress reporter, CancellationToken token)
     {
         var buffer = ArrayPool<byte>.Shared.Rent(bufferSize);
         try
         {
+            var processed = 0L;
             int read;
-            while ((read = await source.ReadAsync(buffer.AsMemory(0, bufferSize), cancel).ConfigureAwait(false)) > 0)
+            while ((read = await source.ReadAsync(buffer.AsMemory(0, bufferSize), token).ConfigureAwait(false)) > 0)
             {
-                await destination.WriteAsync(buffer.AsMemory(0, read), cancel).ConfigureAwait(false);
-                progress(read);
+                await destination.WriteAsync(buffer.AsMemory(0, read), token).ConfigureAwait(false);
+                processed += read;
+                reporter.Report(processed);
             }
 
-            await destination.FlushAsync(cancel).ConfigureAwait(false);
+            await destination.FlushAsync(token).ConfigureAwait(false);
         }
         finally
         {

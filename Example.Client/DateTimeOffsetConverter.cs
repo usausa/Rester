@@ -16,11 +16,11 @@ public sealed class DateTimeOffsetConverter : JsonConverter<DateTimeOffset>
 
         try
         {
-            return DateTime.Parse(value, CultureInfo.InvariantCulture);
+            return DateTimeOffset.Parse(value, CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal);
         }
-        catch
+        catch (FormatException ex)
         {
-            throw new FormatException();
+            throw new FormatException($"Invalid date and time. value=[{value}]", ex);
         }
     }
 

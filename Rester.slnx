@@ -19,6 +19,7 @@
     <File Path="Rester.sln.DotSettings" />
   </Folder>
   <Folder Name="/Tests/">
+    <Project Path="Rester.AotTests/Rester.AotTests.csproj" />
     <Project Path="Rester.Tests/Rester.Tests.csproj" />
   </Folder>
 </Solution>

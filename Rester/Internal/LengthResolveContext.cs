@@ -11,5 +11,6 @@ internal sealed class LengthResolveContext : ILengthResolveContext
         this.response = response;
     }
 
-    public IEnumerable<string> GetValues(string name) => response.Headers.GetValues(name);
+    public IEnumerable<string> GetValues(string name) =>
+        response.Headers.TryGetValues(name, out var values) || response.Content.Headers.TryGetValues(name, out values) ? values : [];
 }

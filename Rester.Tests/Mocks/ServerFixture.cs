@@ -40,10 +40,7 @@ public sealed class ServerFixture : IAsyncLifetime
         app.MapPost("/post", async (HttpRequest request) =>
         {
             var body = await JsonDocument.ParseAsync(request.Body).ConfigureAwait(true);
-            // Accept both "value" (camelCase) and "Value" (PascalCase from JsonSerializer default)
-            var found = body.RootElement.TryGetProperty("value", out var valLower) ||
-                        body.RootElement.TryGetProperty("Value", out valLower);
-            if (found && (valLower.GetInt32() >= 100))
+            if (body.RootElement.TryGetProperty("value", out var value) && (value.GetInt32() >= 100))
             {
                 return Results.Ok(new { message = "ok" });
             }
@@ -54,9 +51,7 @@ public sealed class ServerFixture : IAsyncLifetime
         app.MapPut("/put", async (HttpRequest request) =>
         {
             var body = await JsonDocument.ParseAsync(request.Body).ConfigureAwait(true);
-            var found = body.RootElement.TryGetProperty("value", out var valLower) ||
-                        body.RootElement.TryGetProperty("Value", out valLower);
-            if (found && (valLower.GetInt32() >= 100))
+            if (body.RootElement.TryGetProperty("value", out var value) && (value.GetInt32() >= 100))
             {
                 return Results.Ok(new { message = "updated" });
             }
@@ -67,9 +62,7 @@ public sealed class ServerFixture : IAsyncLifetime
         app.MapPatch("/patch", async (HttpRequest request) =>
         {
             var body = await JsonDocument.ParseAsync(request.Body).ConfigureAwait(true);
-            var found = body.RootElement.TryGetProperty("value", out var valLower) ||
-                        body.RootElement.TryGetProperty("Value", out valLower);
-            if (found && (valLower.GetInt32() >= 100))
+            if (body.RootElement.TryGetProperty("value", out var value) && (value.GetInt32() >= 100))
             {
                 return Results.Ok(new { message = "patched" });
             }
@@ -134,6 +127,7 @@ public sealed class ServerFixture : IAsyncLifetime
             }
 
             ctx.Response.Headers["X-OriginalLength"] = data.Length.ToString(System.Globalization.CultureInfo.InvariantCulture);
+            ctx.Response.Headers.ContentRange = $"bytes 0-{data.Length - 1}/{data.Length}";
             ctx.Response.ContentType = "application/octet-stream";
             await ctx.Response.Body.WriteAsync(data.AsMemory()).ConfigureAwait(true);
         });
@@ -144,6 +138,7 @@ public sealed class ServerFixture : IAsyncLifetime
             await using var ms = new MemoryStream();
 #pragma warning restore CA2007
             await request.Body.CopyToAsync(ms).ConfigureAwait(true);
+            request.HttpContext.Response.Headers["X-Received-Length"] = ms.Length.ToString(System.Globalization.CultureInfo.InvariantCulture);
             return Results.Json(new { length = ms.Length });
         });
 

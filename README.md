@@ -71,11 +71,11 @@ var response = await client.MultipartUploadAsync(
 |-------|---------|
 | `Success` | HTTP 2xx and deserialization (if applicable) succeeded |
 | `Cancel` | The request was cancelled via `CancellationToken` |
-| `RequestError` | A network-level error occurred before a response was received (`HttpRequestException`) |
+| `RequestError` | A network-level error occurred, including while receiving the response body |
 | `HttpError` | A non-success HTTP status code was returned (4xx / 5xx) |
-| `SerializeError` | Deserialization of the response body failed (only on 2xx responses) |
-| `Unknown` | An unexpected exception that does not fit any other category |
-| `Timeout` | `HttpClient.Timeout` was exceeded (distinct from user-triggered cancellation) |
+| `SerializeError` | Serialization of the request body or deserialization of the response body failed |
+| `Unknown` | Any other exception, such as a local file error in download/upload |
+| `Timeout` | `HttpClient.Timeout` was exceeded, including while receiving the response body (distinct from user-triggered cancellation) |
 
 ## Response
 
@@ -89,6 +89,9 @@ public interface IRestResponse
     // Response headers (Location, ETag, ...). null when no response was received.
     HttpResponseHeaders? Headers { get; }
 
+    // Content headers (Content-Type, Content-Disposition, ...). null when no response was received.
+    HttpContentHeaders? ContentHeaders { get; }
+
     Exception? InnerException { get; }
 }
 
@@ -98,7 +101,7 @@ public interface IRestResponse<out T> : IRestResponse
 }
 ```
 
-`Headers` is set whenever a response was received, including `HttpError` and `SerializeError`. The `HttpResponseMessage` itself is disposed before the method returns, so the response body is not accessible.
+`Headers` and `ContentHeaders` are set whenever a response was received, including `HttpError` and `SerializeError`. The `HttpResponseMessage` itself is disposed before the method returns, so the response body is not accessible.
 
 ## NuGet
 
@@ -124,9 +127,10 @@ public sealed class RestConfig
     // Download/Upload buffer size (must be 1 or greater, default: 16 KiB)
     public int TransferBufferSize { get; set; }
 
-    // Serialize POST/PUT content directly to the request stream (default: true).
+    // Serialize POST/PUT/PATCH content directly to the request stream (default: true).
     // When true, the request is sent without Content-Length (chunked transfer encoding).
     // Set false to buffer the serialized content in memory and send with Content-Length.
+    // Compressed content is always sent without Content-Length.
     public bool PostContentStreaming { get; set; }
 
     // Handler to resolve content length when the response has no Content-Length (for download progress)
@@ -148,6 +152,8 @@ public static RestConfig UseJsonSerializer(this RestConfig config, Action<JsonSe
 
 public static RestConfig UseJsonSerializer(this RestConfig config, JsonSerializerContext context, string contentType = "application/json");
 ```
+
+Methods that take a `JsonTypeInfo` use the options of its `JsonSerializerContext`, not those of `RestConfig`.
 
 Serializer config default.
 
@@ -374,6 +380,8 @@ public static ValueTask<IRestResponse> DownloadAsync(
 
 Each method also has an overload that takes an explicit `RestConfig config` as the second argument.
 
+`progress` may be called on a thread pool thread. It is not called when the total size is unknown (no `Content-Length` and no value from `LengthResolver`).
+
 ### Upload
 
 Streams passed by the caller (`UploadAsync(Stream)` and `MultipartUploadEntry.Stream`) are NOT disposed by the library.
@@ -415,6 +423,17 @@ public static ValueTask<IRestResponse> MultipartUploadAsync(
 public static ValueTask<IRestResponse> MultipartUploadAsync(
     this HttpClient client,
     string path,
+    string name,
+    string filename,
+    IDictionary<string, object>? parameters = null,
+    IDictionary<string, object>? headers = null,
+    CompressOption compress = CompressOption.None,
+    Action<long, long>? progress = null,
+    CancellationToken cancel = default);
+
+public static ValueTask<IRestResponse> MultipartUploadAsync(
+    this HttpClient client,
+    string path,
     IList<MultipartUploadEntry> entries,
     IDictionary<string, object>? parameters = null,
     IDictionary<string, object>? headers = null,
@@ -423,6 +442,8 @@ public static ValueTask<IRestResponse> MultipartUploadAsync(
 ```
 
 Each method also has an overload that takes an explicit `RestConfig config` as the second argument.
+
+`progress` may be called on a thread pool thread, with the sizes before compression. It is not called when a stream is not seekable.
 
 ### Custom serializer
 
