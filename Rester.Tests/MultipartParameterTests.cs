@@ -2,6 +2,7 @@ namespace Rester;
 
 using System.Globalization;
 using System.Text;
+using System.Text.Json.Nodes;
 
 using Microsoft.AspNetCore.Http;
 
@@ -32,9 +33,14 @@ public sealed class MultipartParameterTests
 #pragma warning disable CA2007
         await using var body = new MemoryStream(handler.Bodies[0]);
 #pragma warning restore CA2007
-        var context = new DefaultHttpContext();
-        context.Request.ContentType = contentType;
-        context.Request.Body = body;
+        var context = new DefaultHttpContext
+        {
+            Request =
+            {
+                ContentType = contentType,
+                Body = body
+            }
+        };
         return await context.Request.ReadFormAsync(TestContext.Current.CancellationToken).ConfigureAwait(true);
     }
 
@@ -118,6 +124,22 @@ public sealed class MultipartParameterTests
 
         // Assert
         Assert.Equal([expected], form["Value"].ToArray());
+    }
+
+    [Theory]
+    [InlineData("{\"a\":1,\"b\":[1,2]}")]
+    [InlineData("[1,\"x\"]")]
+    [InlineData("[]")]
+    public async Task JsonNodeSentAsOnePart(string json)
+    {
+        // Arrange
+        var node = JsonNode.Parse(json)!;
+
+        // Act
+        var form = await UploadAsync(("Value", node)).ConfigureAwait(true);
+
+        // Assert
+        Assert.Equal([node.ToString()], form["Value"].ToArray());
     }
 
     [Theory]

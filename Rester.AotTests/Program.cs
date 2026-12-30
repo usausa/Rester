@@ -82,8 +82,9 @@ var data = Enumerable.Range(0, 100_000).Select(static x => (byte)x).ToArray();
     Assert((upload.RestResult == RestResult.Success) && handler.Body.AsSpan().SequenceEqual(data), $"Upload: {upload.RestResult} {upload.InnerException}");
 
     input.Position = 0;
-    var multipart = await client.MultipartUploadAsync("file", input, "file", "file.bin", new Dictionary<string, object> { ["value"] = 1.5 }).ConfigureAwait(false);
+    var multipart = await client.MultipartUploadAsync("file", input, "file", "file.bin", new Dictionary<string, object> { ["value"] = 1.5, ["values"] = new List<int> { 1, 2 } }).ConfigureAwait(false);
     Assert((multipart.RestResult == RestResult.Success) && (handler.Body.AsSpan().IndexOf(data) > 0), $"Multipart: {multipart.RestResult} {multipart.InnerException}");
+    Assert(Encoding.Latin1.GetString(handler.Body).Split("name=values\r\n\r\n").Skip(1).Select(static x => x[..3]).SequenceEqual(["1\r\n", "2\r\n"]), "Multipart sequence");
     Console.WriteLine("  [OK] Transfer");
 }
 

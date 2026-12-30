@@ -2,6 +2,7 @@ namespace Rester;
 
 using System.Net.Http;
 using System.Net.Http.Headers;
+using System.Text.Json.Nodes;
 
 using Rester.Internal;
 
@@ -164,7 +165,7 @@ public static partial class HttpClientExtensions
         {
             multipart.Add(new ByteArrayContent(bytes), name);
         }
-        else if (ToSequence(value) is { } values)
+        else if ((value is not JsonNode) && (ToSequence(value) is { } values))
         {
             foreach (var text in values)
             {
